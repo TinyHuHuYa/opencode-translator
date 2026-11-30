@@ -1,61 +1,91 @@
 import { expect, test } from "bun:test"
-import { isolateTranslationSource, type TransformMessage } from "../src/isolation"
+import {
+  applyTranslationIsolation,
+  latestUserHasPrompt,
+  readLatestCommandMetadata,
+  TRANSLATION_METADATA_KEY,
+  type RequestMessage,
+  type TranslationRequestTarget,
+} from "../src/isolation"
 
-const AGENT = "opencode-translator"
-
-function userMsg(agent: string, parts: string[], sessionID = "s"): TransformMessage {
-  return { info: { role: "user", agent, sessionID }, parts: parts.map((text) => ({ type: "text", text })) }
+function userMsg(parts: string[], metadata?: Record<string, unknown>, id?: string): RequestMessage {
+  return {
+    ...(id ? { id } : {}),
+    role: "user",
+    content: parts.map((text) => ({ type: "text", text })),
+    ...(metadata ? { metadata } : {}),
+  }
 }
 
-function assistantMsg(text: string): TransformMessage {
-  return { info: { role: "assistant", sessionID: "s" }, parts: [{ type: "text", text }] }
+function assistantMsg(text: string): RequestMessage {
+  return { role: "assistant", content: [{ type: "text", text }] }
 }
 
-test("keeps the exact registered prompt and drops everything else", () => {
-  const messages: TransformMessage[] = [
-    userMsg("build", ["<EXTREMELY_IMPORTANT>bootstrap</EXTREMELY_IMPORTANT>", "earlier question"]),
-    assistantMsg("earlier answer"),
-    userMsg(AGENT, ["<EXTREMELY_IMPORTANT>bootstrap</EXTREMELY_IMPORTANT>", "Translate this."]),
-  ]
-  isolateTranslationSource(messages, () => "Translate this.")
-  expect(messages).toEqual([userMsg(AGENT, ["Translate this."])])
-})
+test("replaces system, drops history and injected parts, empties tools, and sets temperature", () => {
+  const request: TranslationRequestTarget = {
+    system: [{ type: "text", text: "default system" }, { type: "text", text: "extra instructions" }],
+    messages: [
+      userMsg(["<EXTREMELY_IMPORTANT>bootstrap</EXTREMELY_IMPORTANT>", "earlier question"]),
+      assistantMsg("earlier answer"),
+      userMsg(["<EXTREMELY_IMPORTANT>bootstrap</EXTREMELY_IMPORTANT>", "Translate this."], undefined, "msg-3"),
+    ],
+    tools: {
+      read: { description: "read files" },
+      shell: { description: "run commands" },
+    },
+    options: { temperature: 0.7 },
+  }
 
-test("keeps the registered prompt even when a later part follows it", () => {
-  const messages = [userMsg(AGENT, ["Translate this.", "<EXTREMELY_IMPORTANT>late injection</EXTREMELY_IMPORTANT>"])]
-  isolateTranslationSource(messages, () => "Translate this.")
-  expect(messages).toEqual([userMsg(AGENT, ["Translate this."])])
-})
-
-test("falls back to the last text part when the prompt is unknown", () => {
-  const messages = [userMsg(AGENT, ["<EXTREMELY_IMPORTANT>bootstrap</EXTREMELY_IMPORTANT>", "Translate this."])]
-  isolateTranslationSource(messages, () => undefined)
-  expect(messages).toEqual([userMsg(AGENT, ["Translate this."])])
-})
-
-test("does nothing when the newest message is not from the translator agent", () => {
-  const original: TransformMessage[] = [
-    userMsg("build", ["hi"]),
-    assistantMsg("hello"),
-    userMsg("build", ["another"]),
-  ]
-  const messages = original.map((m) => ({ info: { ...m.info }, parts: m.parts.map((p) => ({ ...p })) }))
-  isolateTranslationSource(messages, () => "hi")
-  expect(messages).toEqual(original)
-})
-
-test("does nothing when there is no user message", () => {
-  const messages = [assistantMsg("only assistant")]
-  isolateTranslationSource(messages, () => "x")
-  expect(messages).toEqual([assistantMsg("only assistant")])
-})
-
-test("looks up the prompt by the translator message's own session id", () => {
-  let asked: string | undefined
-  const messages = [userMsg(AGENT, ["source"], "child-42")]
-  isolateTranslationSource(messages, (sessionID) => {
-    asked = sessionID
-    return "source"
+  applyTranslationIsolation(request, {
+    system: "translator system",
+    prompt: "Translate this.",
+    temperature: 0,
   })
-  expect(asked).toBe("child-42")
+
+  expect(request.system).toEqual([{ type: "text", text: "translator system" }])
+  expect(request.messages).toEqual([
+    { id: "msg-3", role: "user", content: [{ type: "text", text: "Translate this." }] },
+  ])
+  expect(request.tools).toEqual({})
+  expect(request.options.temperature).toBe(0)
+})
+
+test("reads valid command metadata only from the newest user message", () => {
+  const messages: RequestMessage[] = [
+    userMsg(["old"], { [TRANSLATION_METADATA_KEY]: { to: "Chinese", text: "old" } }),
+    assistantMsg("旧"),
+    userMsg(["plain follow-up"]),
+  ]
+  expect(readLatestCommandMetadata(messages)).toBeUndefined()
+
+  const active: RequestMessage[] = [
+    ...messages,
+    userMsg(["Source language: en\n\nHello"], {
+      [TRANSLATION_METADATA_KEY]: { from: "en", to: "Chinese", text: "Hello" },
+    }),
+  ]
+  expect(readLatestCommandMetadata(active)).toEqual({ from: "en", to: "Chinese", text: "Hello" })
+})
+
+test("rejects malformed or extra-field command metadata", () => {
+  expect(
+    readLatestCommandMetadata([
+      userMsg(["Hi"], { [TRANSLATION_METADATA_KEY]: { to: "Chinese", text: "Hi", evil: "x" } }),
+    ]),
+  ).toBeUndefined()
+  expect(
+    readLatestCommandMetadata([
+      userMsg(["Hi"], { [TRANSLATION_METADATA_KEY]: { to: "", text: "Hi" } }),
+    ]),
+  ).toBeUndefined()
+})
+
+test("checks exact prompt match on the latest user message", () => {
+  const messages = [
+    userMsg(["earlier"]),
+    userMsg(["<EXTREMELY_IMPORTANT>bootstrap</EXTREMELY_IMPORTANT>", "Only this."]),
+  ]
+  expect(latestUserHasPrompt(messages, "Only this.")).toBeTrue()
+  expect(latestUserHasPrompt(messages, "earlier")).toBeFalse()
+  expect(latestUserHasPrompt([assistantMsg("Only this.")], "Only this.")).toBeFalse()
 })

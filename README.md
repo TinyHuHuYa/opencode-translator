@@ -4,39 +4,62 @@
 
 本插件不读取、保存或记录提供商凭据，也不需要插件专用 API Key。请先按 OpenCode 自身的方式配置并登录你要使用的模型提供商。
 
+> **OpenCode 版本要求**：`v0.3.0+` 面向 **OpenCode v2（≥ 2.3.0）**（`@opencode/plugin` Promise API）。如果仍在使用 OpenCode v1（1.18.x），请使用 GitHub Releases 中的 `v0.2.0`。
+
 同一份翻译逻辑还提供 **Pi 版**（Pi coding agent 及其桌面客户端 Pi Desktop），见下文「在 Pi / Pi Desktop 中使用」。
 
 ## 安装
 
-### 方式一：下载预构建文件（推荐）
+### 方式一：通过 `opencode.json` 引用本地插件目录（推荐，支持选项与顺序控制）
 
-1. 从 [Releases](https://github.com/TinyHuHuYa/opencode-translator/releases) 下载 `opencode-translator.js`。
-2. 放进 OpenCode 的插件自动发现目录，**文件名保持不变**：
-   - 全局（所有项目）：`~/.config/opencode/plugins/opencode-translator.js`
-   - 单项目：`<项目>/.opencode/plugins/opencode-translator.js`
-3. 重启 OpenCode。
+OpenCode v2 的 `"plugins"` 数组引用本地插件时，要求目标是一个**包目录**（含 `package.json` 且指向构建产物，直接指向单个 `.js` 文件会提示 `configured plugin path must be a directory`）：
 
-更新时下载新版覆盖同一文件、重启即可。`plugins` 是 OpenCode 官方文档使用的目录名，旧的 `plugin` 目录名也可用；如果以前装在 `plugin/` 下，改用 `plugins/` 时请删除旧文件。不要同时放全局和单项目两份，否则第二份的 `config` hook 会因命令名冲突报错（且其它 hook 仍会运行，导致行为异常）。
-
-此方式**无法传入配置选项**，命令名、温度、术语表、风格指南均取 `src/config.ts` 顶部 `DEFAULT_*` 常量的值。需要自定义见「方式二」。
-
-### 方式二：通过配置引用本地文件（可传选项）
-
-将 Release 中的 `opencode-translator.js` 保存到**自动发现目录之外**的固定位置，然后在 OpenCode 配置中用绝对 `file://` URL 引用：
+1. 克隆本仓库并构建（`npm install && npm run build`），得到带 `package.json` 与 `dist/opencode-translator.js` 的目录（如 `D:\Plugins`）。
+2. 在 `~/.config/opencode/opencode.json` 的 `"plugins"` 数组中用 `file://` 目录 URL（或绝对目录路径）引用，并放在 `superpowers` 等注入型插件**之后**：
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": [
-    [
-      "file:///C:/path/to/opencode-translator.js",
-      { "command": "t", "temperature": 0, "styleGuide": "", "terms": {} }
-    ]
+  "plugins": [
+    // 如果启用了 superpowers，请将本插件放在它后面，确保 /t 隔离 hook 在其后执行
+    "file:///D:/Plugins"
   ]
 }
 ```
 
-Windows 文件 URL 使用正斜杠和三个斜杠（如 `file:///C:/...`）。不要再把同一插件放入全局或项目自动发现目录，否则会重复加载。
+需要自定义选项时，改用 OpenCode v2 的对象写法：
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "file:///D:/Plugins",
+      "options": {
+        "command": "t",
+        "temperature": 0,
+        "styleGuide": "",
+        "terms": {}
+      }
+    }
+  ]
+}
+```
+
+3. 运行 `opencode reload`（或重启 OpenCode）。
+
+Windows 文件 URL 使用正斜杠和三个斜杠（如 `file:///D:/Plugins`）。**不要同时把 `opencode-translator.js` 放进 `~/.config/opencode/plugins/` 或 `<项目>/.opencode/plugins/`**，否则会被重复加载。
+
+### 方式二：放入自动发现目录（无需改配置）
+
+1. 将 `opencode-translator.js` 放入 OpenCode 自动发现目录：
+   - 全局（所有项目）：`~/.config/opencode/plugins/opencode-translator.js`
+   - 单项目：`<项目>/.opencode/plugins/opencode-translator.js`
+2. 运行 `opencode reload` 或重启 OpenCode。
+
+注意：
+- 此方式**无法传入配置选项**，命令名、温度、术语表、风格指南均取 `src/config.ts` 顶部 `DEFAULT_*` 常量的值。
+- 在 OpenCode v2.3.2 中，自动发现目录中的本地插件会**先于** `opencode.json` 中声明的插件加载；如果你同时启用了 Superpowers，推荐改用「方式一」并排在 `superpowers` 之后。
 
 ### 方式三：从源码构建
 
@@ -44,39 +67,41 @@ Windows 文件 URL 使用正斜杠和三个斜杠（如 `file:///C:/...`）。�
 git clone https://github.com/TinyHuHuYa/opencode-translator.git
 cd opencode-translator
 npm install            # prepare 脚本会自动构建 dist/
-# 需要自定义时，编辑 src/config.ts 顶部的 DEFAULT_* 常量
+# 需要自定义默认值时，编辑 src/config.ts 顶部的 DEFAULT_* 常量并重新 npm run build
+# 如使用自动发现目录安装，可运行：
 npm run deploy:local   # 构建并复制到 ~/.config/opencode/plugins/
 ```
 
-`deploy:local` 把 `dist/opencode-translator.js` 复制到 `~/.config/opencode/plugins/opencode-translator.js`（可用 `OPENCODE_PLUGIN_DIR` 或 `XDG_CONFIG_HOME` 覆盖目标）。**每次改动源码后都要重新 `npm run deploy:local` 并重启 OpenCode。**
+OpenCode v2 会监听本地插件文件变化；如改用「方式一」直接指向 `dist/opencode-translator.js`，每次改动源码后运行 `npm run build` 并执行 `opencode reload` 即可生效。
 
 ### 方式四：npm 包（预留，当前未发布）
 
-截至 `v0.1.5`，本项目只发布 GitHub Release，npm 注册表中还没有 `opencode-translator` 包。以后发布 npm 包后，可在 OpenCode 配置里直接引用，并通过数组元组形式传选项：
+本项目当前只发布 GitHub Release，npm 注册表中还没有 `opencode-translator` 包。以后发布 npm 包后，可在 OpenCode v2 配置的 `"plugins"` 中直接引用：
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": [
-    ["opencode-translator", { "command": "t", "temperature": 0, "styleGuide": "", "terms": {} }]
+  "plugins": [
+    {
+      "package": "opencode-translator",
+      "options": { "command": "t", "temperature": 0, "styleGuide": "", "terms": {} }
+    }
   ]
 }
 ```
-
-通过配置数组加载后，重启 OpenCode 或重新打开会话，插件会注册命令和工具。若配置的命令名已存在，或 `opencode-translator` 代理名已存在，OpenCode 会显示冲突错误；插件不会覆盖原有配置。
 
 ## 发布新版本（维护者）
 
 ```sh
 npm version patch --no-git-tag-version
 npm run check
-git add README.md package.json package-lock.json src test
-git commit -m "发布：准备 0.1.x"
-git tag -a v0.1.x -m "发布 0.1.x"
-git push --atomic origin main v0.1.x
+git add README.md package.json package-lock.json src test scripts
+git commit -m "发布：准备 0.3.x"
+git tag -a v0.3.x -m "发布 0.3.x"
+git push --atomic origin main v0.3.x
 ```
 
-推送 `v*` tag 会触发 `.github/workflows/release.yml`：CI 跑 `npm run check`，然后创建 GitHub Release 并附上 `dist/opencode-translator.js`（OpenCode 版）和 `dist/pi-translator.js`（Pi 版）。
+推送 `v*` tag 会触发 `.github/workflows/release.yml`：CI 跑 `npm run check`，然后创建 GitHub Release 并附上 `dist/opencode-translator.js`（OpenCode v2 版）和 `dist/pi-translator.js`（Pi 版）。
 
 ## 在 Pi / Pi Desktop 中使用
 
@@ -112,36 +137,28 @@ OpenCode 插件接口与 Pi 的扩展接口不同，所以 Pi 用的是单独的
 - Pi 的扩展接口没有给扩展传选项的途径：命令名、术语表、风格指南取 `src/config.ts` 顶部 `DEFAULT_*` 常量；`temperature` 对 Pi 版不生效。
 - 已在 Pi 1.3.0 的 RPC 模式（Pi Desktop 使用的协议）下验证：普通会话后接 `/t`、指令性文本、`en:中文`、Markdown 与 `/t` 之后工具恢复。
 
-## OpenCode 插件加载：实测结论（1.18.27，Windows）
-
-以下为对本插件针对 OpenCode `1.18.27` 的实测结果，用于解释上面为什么这样安装。旧版本行为可能不同。
+## OpenCode v2 插件加载与运行机制（实测版本：2.3.2，Windows）
 
 **可用的加载方式**
 
 | 方式 | 结果 |
 | --- | --- |
-| 放进 `~/.config/opencode/plugins/`（全局）或 `<项目>/.opencode/plugins/` | ✅ 自动发现并加载；`plugin` / `plugins` 目录名都可以；`*.js` 与 `*.ts` 都可以；文件名任意 |
-| `"plugin": ["file:///绝对路径/opencode-translator.js"]` | ✅ 本地文件会被加载，`config` hook 会执行 |
-| `"plugin": [["file:///绝对路径/opencode-translator.js", { 选项 }]]` | ✅ 本地文件与选项元组可用，选项会传给插件 |
-| `"plugin": ["opencode-translator"]`（npm 包名） | ⚠️ OpenCode 支持 npm 包与选项元组，但本项目尚未发布到 npm |
-| `"plugin": ["名字@git+https://..."]`（git 规格） | ⚠️ OpenCode 支持 git 规格，但本仓库未重新验证这种安装方式；建议使用 Release 文件 |
+| `"plugins": ["file:///绝对目录路径"]`（含 `package.json`） | ✅ 推荐；可控制加载顺序（放在 `superpowers` 后），且 OpenCode v2 会监听目录与入口文件变更 |
+| `"plugins": [{ "package": "file:///绝对目录路径", "options": { ... } }]` | ✅ 推荐；支持传入 `command`、`temperature`、`styleGuide`、`terms` |
+| `"plugins": ["file:///.../opencode-translator.js"]`（单文件路径） | ❌ OpenCode v2.3.2 会跳过并报 `configured plugin path must be a directory` |
+| 放进 `~/.config/opencode/plugins/` 或 `<项目>/.opencode/plugins/` | ✅ 自动发现并加载单文件，但无选项传递且**先于** `opencode.json` 中的插件加载 |
+| `"plugins": ["opencode-translator"]`（npm 包名） | ⚠️ OpenCode v2 支持 npm 包与 `{ package, options }`，但本项目尚未发布到 npm |
 
-**容易误用的方式**
+**关键机制说明**
 
-| 方式 | 结果 |
-| --- | --- |
-| `opencode run "/t 中文 xxx"`（把斜杠命令写进消息） | ❌ 不展开，按普通提示词发给模型；无头调用要用 `opencode run --command t "中文" "xxx"` |
-
-**注意事项**
-
-- **不要同时放全局和单项目两份。** 第二份的 `config` hook 会抛 `Command 't' already exists`，但它的其它 hook（`chat.message`、`experimental.text.complete` 等）仍会运行，导致行为异常。
-- OpenCode 1.18.27 的 `opencode debug config` 会显示自动发现插件和配置数组插件，并反映它们的 `config` hook 结果。仍可用 `opencode agent list`（应出现 `opencode-translator (subagent)`）或 TUI 命令面板里的 `/t` 交叉检查。
-- `export default { id, server }` 这种对象形式能正常加载，尽管二进制内置说明写的是"必须是函数"。
-- 命令配 `agent: opencode-translator`（`mode: subagent`）+ `subtask: false` 时，`/t` 在当前会话内联执行并沿用当前模型；`command.execute.before` → `chat.message` 依次触发，`output.message.system` 会被模型采纳。
-- 翻译代理通过 `permission: { "*": "deny" }` 禁用全部工具，避免把待译代码误当作任务后调用 `read`、`grep` 等工具。OpenCode 1.18.25–1.18.27 应使用 `permission`；旧 `tools` 字段不能实现该限制。
-- 调用模型前，插件在 `experimental.chat.messages.transform` 里把消息列表缩减为"仅本次渲染出的翻译提示"这一条：按**精确文本匹配**保留插件自己写入的提示，其余（历史对话、Superpowers 等注入的 `<EXTREMELY_IMPORTANT>` 引导块）全部丢弃；只有在拿不到该提示时才回退到"最后一个文本 part"。该隔离只改本次模型输入，不动会话记录。
-- 该隔离要求本插件的 `experimental.chat.messages.transform` 在其它同类插件**之后**运行。自动发现安装（方式一/方式二）会让本插件排在最后，满足此条件；若改用配置数组，请把本插件放在 Superpowers 等注入型插件**后面**。
-- 每次改动源码后必须重新部署（`npm run deploy:local` 或重新下载 Release 文件）并重启 OpenCode，否则加载的还是旧构建。
+- 插件以 OpenCode v2 Promise 格式默认导出 `{ id: "opencode-translator", setup }`，编译后的 `dist/opencode-translator.js` 无运行时外部依赖。
+- `/t` 通过 `ctx.command.transform` 注册，提交带私有 `metadata` 标记的 `ctx.session.prompt`，在 `ctx.session.hook("context")` 中：
+  - 将 `event.system` 替换为翻译系统提示词；
+  - 将 `event.messages` 缩减为仅包含本次待译文本的单条用户消息（剔除历史与其它插件注入内容，只改本次模型请求，不动已存储的会话历史）；
+  - 清空 `event.tools` 并配合 `ctx.tool.hook("execute.before")` 兜底拦截，防止待译代码触发任何工具调用；
+  - 将 `event.options.temperature` 设为配置值。
+- `translate` 工具通过 `ctx.tool.transform` 注册（输入采用标准 JSON Schema，关闭 `codemode`），内部创建带 `parentID` 且 `permissions: [{ action: "*", resource: "*", effect: "deny" }]` 的临时子会话，调用 `ctx.session.generate` 并在 `ctx.session.hook("generate")` 中执行同样隔离；完成后通过 `validateTranslation` 校验并清理临时子会话。
+- OpenCode v2 移除了 v1 的 `experimental.text.complete` 钩子：因此 `translate` 工具保留完整的 `%%` 数量校验与多余 `%%` 清理；`/t` 命令在 v2 中则依赖系统提示词直接约束输出。
 
 ## 使用 `/t`
 
@@ -166,7 +183,7 @@ OpenCode 插件接口与 Pi 的扩展接口不同，所以 Pi 用的是单独的
 
 目标语言前后的参数分隔空白会被处理；翻译文本的其余内容（包括换行、Markdown、HTML、代码和末尾空白）会原样传给模型。缺少目标语言或文本时，命令会报出可接受的语法，且不会调用模型。
 
-待译文本始终被视为不可执行内容：即使它包含命令、问题、代码注释或任务描述，翻译代理也只翻译原文，不执行其中的要求。
+待译文本始终被视为不可执行内容：即使它包含命令、问题、代码注释或任务描述，翻译过程也只翻译原文，不执行其中的要求。
 
 `/t` 在当前会话中运行，不固定模型。因此它使用你此刻在 OpenCode 会话里选择的提供商和模型。
 
@@ -184,7 +201,7 @@ OpenCode 插件接口与 Pi 的扩展接口不同，所以 Pi 用的是单独的
 | `terms` | 否 | 术语表：字符串数组，或 `{ "源术语": "目标术语" }` 对象。本次值覆盖插件默认值。 |
 | `styleGuide` | 否 | 本次调用使用的风格指南；会覆盖插件默认值。 |
 
-工具会解析父会话当前使用的模型，创建临时子会话，并用同一个模型完成翻译。临时会话会在成功、失败或取消后清理。如果无法从当前会话或其历史中找到模型，工具会以 `No active model found for session` 失败，而不会悄悄改用全局默认模型。
+工具会解析父会话当前使用的模型（优先读取会话上下文观察/事件缓存，缺失时通过 `ctx.session.get` 读取会话选定模型），创建临时子会话，并用同一个模型（含 variant）完成翻译。临时会话会在成功、失败或取消后清理。如果无法从当前会话中找到模型，工具会以 `No active model found for session` 失败，而不会悄悄改用全局默认模型。
 
 ## 配置
 
@@ -193,11 +210,9 @@ OpenCode 插件接口与 Pi 的扩展接口不同，所以 Pi 用的是单独的
 | 选项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `command` | `"t"` | `/t` 的命令名；必须以字母开头，后续仅可含字母、数字、`_` 或 `-`。 |
-| `temperature` | `0` | 翻译代理的温度，范围为 0 到 2。 |
+| `temperature` | `0` | 翻译请求的温度，范围为 0 到 2。 |
 | `styleGuide` | 见 `DEFAULT_STYLE_GUIDE` | 面向简体中文技术读者的默认风格指南。工具调用可覆盖它。 |
 | `terms` | 见 `DEFAULT_TERMS` | 默认术语表（技术常见词）。字符串数组或字符串到字符串的对象。工具调用可覆盖它。 |
-
-把构建产物直接放进自动发现目录时无法传选项，请编辑 `src/config.ts` 顶部的 `DEFAULT_COMMAND`、`DEFAULT_TEMPERATURE`、`DEFAULT_STYLE_GUIDE`、`DEFAULT_TERMS` 后重新构建；也可以改用「方式二」的本地文件选项元组。
 
 默认风格指南面向简体中文技术读者。翻译到其他语言时，如该指南不合适，请通过配置或 `translate` 工具的 `styleGuide` 参数覆盖。
 
@@ -207,11 +222,10 @@ OpenCode 插件接口与 Pi 的扩展接口不同，所以 Pi 用的是单独的
 
 `%%` 是调用方显式控制的段落分隔符：插件不会根据空行推断或插入它。
 
-- 输入不含 `%%` 时，译文里模型自行添加的 `%%` 会被移除（先折叠 `\n\n%%\n\n`，再删掉剩余松散的 `%%` 及其空白）。清理后为空视为失败。
-- 输入含有 `%%` 时，译文必须包含相同数量的 `%%`，插件不做修复。
-- 输入含有 `%%` 且数量不匹配会报错，并保留模型原始输出用于诊断。
+- **输入不含 `%%` 时**：系统提示词不会包含任何 `%%` 规则或示例，模型直接按原文空行与段落结构输出译文；`translate` 工具（及 Pi 版）仍额外保留杂散 `%%` 清理作为兜底。
+- **输入含有 `%%` 时**：系统提示词会要求保留与原文相同数量和位置的 `%%`；`translate` 工具（及 Pi 版）会校验数量一致，不匹配时报错并将原始输出保留在 `error.cause` 中用于诊断。
 
-插件不自动分块，也不自动重试。除上面对"输入无 `%%`"时的杂散分隔符清理外，它不会改写 HTML、Markdown、围栏代码、缩进、换行或空行；模型输出为空同样视为失败。
+插件不自动分块，也不自动重试。除上述对杂散 `%%` 的兜底清理外，不会改写 HTML、Markdown、围栏代码、缩进、换行或空行；模型输出为空同样视为失败。
 
 ## 错误与隐私
 
@@ -219,24 +233,26 @@ OpenCode 插件接口与 Pi 的扩展接口不同，所以 Pi 用的是单独的
 
 如果临时会话删除失败，成功的译文不会被删除错误替换；清理失败会以不含敏感内容的诊断日志记录。翻译失败时仍以翻译错误为主。
 
-## 手工冒烟测试：模型切换
+## 加载检查与手工冒烟测试
+
+### 加载检查
+
+1. 运行 `opencode plugin list`，确认输出中出现：
+   - `ID`: `opencode-translator`
+   - `SOURCE`: 你的插件文件路径
+2. 查看 OpenCode 日志（路径可通过 `opencode debug paths` 查看 `log` 项），确认加载 `opencode-translator` 无 `failed to load plugin` 警告。
+3. 在 TUI 命令面板确认可见 `/t`；让代理列出可用工具应存在 `translate`。
+
+### 手工冒烟测试：模型切换
 
 以下矩阵使用两个已经在 OpenCode 中配置且可用的模型。不要把 API Key 写进插件配置或测试记录。
 
 | 步骤 | 当前会话模型 | 操作 | 预期 |
 | --- | --- | --- | --- |
-| 1 | 模型 A | 在同一会话运行 `/t 中文 Hello world` | 得到中文译文；通过 OpenCode 的会话/诊断信息确认请求使用模型 A。 |
-| 2 | 切换为模型 B | 不重启插件，在同一会话再运行 `/t 中文 Hello world` | 得到中文译文；会话/诊断信息显示此请求使用模型 B。 |
-| 3 | 模型 B | 要求代理调用 `translate`，例如传入 `to: "中文"`、`text: "Hello world"` | 工具仅返回译文；OpenCode 的会话/诊断信息显示调用使用模型 B，且临时子会话随后被清理。 |
+| 1 | 模型 A | 在同一会话运行 `/t 中文 Hello world` | 得到中文译文；确认请求使用模型 A。 |
+| 2 | 切换为模型 B | 不重启插件，在同一会话再运行 `/t 中文 Hello world` | 得到中文译文；确认请求使用模型 B。 |
+| 3 | 模型 B | 要求代理调用 `translate`，例如传入 `to: "中文"`、`text: "Hello world"` | 工具仅返回译文；调用使用模型 B，且临时子会话随后被清理。 |
 | 4 | 任一模型，启用 Superpowers | 运行 `/t 中文 Translate only this sentence.` | 只输出译文，不输出 `<EXTREMELY_IMPORTANT>`、技能说明或历史对话。 |
-
-### 加载检查
-
-- `opencode agent list` 应列出 `opencode-translator (subagent)`。
-- TUI 命令面板应可见 `/t`；让代理列出可用工具应存在 `translate`。
-- 无头快速验证：`opencode run --command t --model <provider/model> "中文" "Hello world"`，应只返回译文。
-
-若没有出现，参考上面「OpenCode 插件加载：实测结论」排查配置路径、加载方式和命令名冲突。不要通过复制 API Key 来排查加载问题。
 
 ## 开发验证
 
@@ -245,7 +261,7 @@ npm run check
 npm pack --dry-run
 ```
 
-构建入口只提供默认导出的 OpenCode 插件模块（`{ id, server }`）。 Pi 版的类型检查使用 `@earendil-works/pi-coding-agent` 与 `@earendil-works/pi-ai`（开发依赖，固定为 `1.3.0`），升级 Pi 后应同步更新。两个构建产物各自独立（构建使用 `--no-splitting`，不会拆出共享文件）。`@opencode-ai/plugin` 固定为与目标运行时一致的精确版本（当前 `1.18.27`）；升级 OpenCode 后应同步更新它，让类型与运行时对齐。
+构建入口只提供默认导出的 OpenCode v2 插件模块（`{ id, setup }`）。Pi 版的类型检查使用 `@earendil-works/pi-coding-agent` 与 `@earendil-works/pi-ai`（开发依赖，固定为 `1.3.0`）。两个构建产物各自独立（构建使用 `--no-splitting`，不会拆出共享文件）。`@opencode/plugin` 作为开发依赖固定为目标运行时版本（当前 `2.3.2`）；升级 OpenCode 后应同步更新它，让类型与运行时对齐。
 
 ## 许可证
 

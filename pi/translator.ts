@@ -104,6 +104,7 @@ export function createTranslator(options: NormalizedOptions = normalizeOptions()
           at: Date.now(),
           system: renderSystemPrompt({
             to: request.to,
+            text: request.text,
             terms: options.terms,
             styleGuide: options.styleGuide,
           }),
@@ -196,6 +197,7 @@ function createTranslateTool(options: NormalizedOptions) {
         {
           systemPrompt: renderSystemPrompt({
             to: params.to,
+            text: params.text,
             title: params.title,
             summary: params.summary,
             terms,
