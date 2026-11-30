@@ -1,100 +1,215 @@
-import type { Plugin, PluginModule } from "@opencode-ai/plugin"
-import { decodeCommandEnvelope, encodeCommandEnvelope, parseCommandArguments } from "./command"
-import { installPluginConfig, normalizeOptions } from "./config"
-import { isolateTranslationSource, type TransformMessage } from "./isolation"
-import { ModelTracker } from "./model"
+import type { Plugin } from "@opencode/plugin"
+import { parseCommandArguments } from "./command"
+import { normalizeOptions, PLUGIN_ID, type NormalizedOptions } from "./config"
+import {
+  applyTranslationIsolation,
+  latestUserHasPrompt,
+  readLatestCommandMetadata,
+  TRANSLATION_METADATA_KEY,
+  type RequestMessage,
+  type TranslationPlan,
+  type TranslationRequestTarget,
+} from "./isolation"
+import { isCompleteModel, ModelTracker } from "./model"
 import { renderSystemPrompt, renderUserPrompt } from "./prompt"
-import { validateTranslation } from "./result"
 import { createSessionGateway, createTranslateTool } from "./tool"
 
-const server: Plugin = async (input, rawOptions) => {
-  const options = normalizeOptions(rawOptions ?? {})
-  const models = new ModelTracker()
-  const gateway = createSessionGateway(input.client, input.directory)
-  const pendingSources = new Map<string, string>()
-  // Exact rendered prompt per session, used to isolate the translation request
-  // from history and text injected by other plugins.
-  const pendingPrompts = new Map<string, string>()
-  const prompts = {
-    register: (sessionID: string, prompt: string) => {
-      pendingPrompts.set(sessionID, prompt)
-    },
-    release: (sessionID: string) => {
-      pendingPrompts.delete(sessionID)
-    },
-  }
-
-  const forget = (sessionID: string) => {
-    pendingSources.delete(sessionID)
-    pendingPrompts.delete(sessionID)
-  }
-
+function buildCommandPlan(
+  request: { to: string; from?: string; text: string },
+  options: NormalizedOptions,
+): TranslationPlan {
   return {
-    config: async (config) => {
-      installPluginConfig(config, options)
+    system: renderSystemPrompt({
+      to: request.to,
+      text: request.text,
+      terms: options.terms,
+      styleGuide: options.styleGuide,
+    }),
+    prompt: renderUserPrompt({
+      to: request.to,
+      from: request.from,
+      text: request.text,
+    }),
+    temperature: options.temperature,
+  }
+}
+
+const setup: Plugin.Plugin["setup"] = async (ctx) => {
+  if (
+    !ctx ||
+    typeof ctx.command?.transform !== "function" ||
+    typeof ctx.tool?.transform !== "function" ||
+    typeof ctx.session?.hook !== "function"
+  ) {
+    return
+  }
+
+  const options = normalizeOptions(ctx.options ?? {})
+  const models = new ModelTracker()
+  const gateway = createSessionGateway(ctx.session)
+  const childPlans = new Map<string, TranslationPlan>()
+  const pendingCommands = new Map<string, TranslationPlan>()
+  const activeCommandSessions = new Set<string>()
+  const disposers: Array<() => Promise<void> | void> = []
+
+  const forgetSession = (sessionID: string) => {
+    pendingCommands.delete(sessionID)
+    childPlans.delete(sessionID)
+    activeCommandSessions.delete(sessionID)
+  }
+
+  const translateTool = createTranslateTool({
+    gateway,
+    models,
+    options,
+    plans: {
+      register: (sessionID, plan) => {
+        childPlans.set(sessionID, plan)
+      },
+      release: (sessionID) => {
+        childPlans.delete(sessionID)
+      },
     },
-    tool: {
-      translate: createTranslateTool({ gateway, models, options, prompts }),
-    },
-    "command.execute.before": async (event, output) => {
-      if (event.command !== options.command) return
-      const request = parseCommandArguments(event.arguments)
-      const textPart = output.parts.find((part) => part.type === "text")
-      if (!textPart || textPart.type !== "text") throw new Error("Translation command has no text part")
-      textPart.text = encodeCommandEnvelope(request)
-      output.parts.splice(0, output.parts.length, textPart)
-    },
-    "chat.message": async (event, output) => {
-      if (event.model) models.remember(event.sessionID, event.model)
-      const textPart = output.parts.find((part) => part.type === "text")
-      if (!textPart || textPart.type !== "text") return
-      const request = decodeCommandEnvelope(textPart.text)
-      if (!request) return
-      output.message.system = renderSystemPrompt({
-        to: request.to,
-        terms: options.terms,
-        styleGuide: options.styleGuide,
-      })
-      textPart.text = renderUserPrompt({ to: request.to, from: request.from, text: request.text })
-      pendingSources.set(event.sessionID, request.text)
-      pendingPrompts.set(event.sessionID, textPart.text)
-    },
-    "chat.params": async (event) => {
-      models.remember(event.sessionID, {
-        providerID: event.model.providerID,
-        modelID: event.model.id,
-      })
-    },
-    "experimental.chat.messages.transform": async (_event, output) => {
-      isolateTranslationSource(
-        output.messages as unknown as TransformMessage[],
-        (sessionID) => pendingPrompts.get(sessionID),
-      )
-    },
-    "experimental.text.complete": async (event, output) => {
-      const source = pendingSources.get(event.sessionID)
-      if (source === undefined) return
+  })
+
+  const toolReg = await ctx.tool.transform((editor) => {
+    editor.add(translateTool as Parameters<typeof editor.add>[0])
+  })
+  disposers.push(() => toolReg.dispose())
+
+  const commandReg = await ctx.command.transform((editor) => {
+    editor.add({
+      name: options.command,
+      description: `Translate text: /${options.command} <target> <text> or /${options.command} <source>:<target> <text>`,
+      execute: async (invocation) => {
+        const request = parseCommandArguments(invocation.prompt.text)
+        const plan = buildCommandPlan(request, options)
+        pendingCommands.set(invocation.sessionID, plan)
+        try {
+          await ctx.session.prompt({
+            sessionID: invocation.sessionID,
+            text: plan.prompt,
+            delivery: invocation.delivery,
+            metadata: {
+              [TRANSLATION_METADATA_KEY]: request,
+            },
+          })
+        } catch (error) {
+          pendingCommands.delete(invocation.sessionID)
+          throw error
+        }
+      },
+    })
+  })
+  disposers.push(() => commandReg.dispose())
+
+  const contextReg = await ctx.session.hook("context", (event) => {
+    if (isCompleteModel(event.model)) {
+      models.remember(event.sessionID, event.model)
+    }
+
+    const messages = event.messages as unknown as RequestMessage[]
+    const metadataRequest = readLatestCommandMetadata(messages)
+    let plan: TranslationPlan | undefined
+
+    if (metadataRequest) {
+      plan = buildCommandPlan(metadataRequest, options)
+      pendingCommands.delete(event.sessionID)
+    } else {
+      const pending = pendingCommands.get(event.sessionID)
+      if (pending && latestUserHasPrompt(messages, pending.prompt)) {
+        plan = pending
+        pendingCommands.delete(event.sessionID)
+      }
+    }
+
+    if (!plan) {
+      activeCommandSessions.delete(event.sessionID)
+      return
+    }
+
+    activeCommandSessions.add(event.sessionID)
+    applyTranslationIsolation(event as unknown as TranslationRequestTarget, plan)
+  })
+  disposers.push(() => contextReg.dispose())
+
+  const generateReg = await ctx.session.hook("generate", (event) => {
+    const plan = childPlans.get(event.sessionID)
+    if (!plan) return
+    applyTranslationIsolation(event as unknown as TranslationRequestTarget, plan)
+  })
+  disposers.push(() => generateReg.dispose())
+
+  if (typeof ctx.tool.hook === "function") {
+    const toolHookReg = await ctx.tool.hook("execute.before", (event) => {
+      if (activeCommandSessions.has(event.sessionID) || childPlans.has(event.sessionID)) {
+        throw new Error("Tools are disabled while translating.")
+      }
+    })
+    disposers.push(() => toolHookReg.dispose())
+  }
+
+  if (typeof ctx.event?.subscribe === "function") {
+    const controller = new AbortController()
+    disposers.push(() => controller.abort())
+    void (async () => {
       try {
-        output.text = validateTranslation(source, output.text)
-      } finally {
-        forget(event.sessionID)
+        const stream = ctx.event.subscribe({
+          types: [
+            "session.model.selected",
+            "session.deleted",
+            "session.execution.succeeded",
+            "session.execution.failed",
+            "session.execution.interrupted",
+          ],
+          signal: controller.signal,
+        })
+        for await (const event of stream) {
+          if (event.type === "session.model.selected") {
+            const { sessionID, model } = event.data
+            if (sessionID && isCompleteModel(model)) {
+              models.remember(sessionID, model)
+            }
+          } else if (event.type === "session.deleted") {
+            const { sessionID } = event.data
+            if (sessionID) {
+              forgetSession(sessionID)
+              models.forget(sessionID)
+            }
+          } else if (
+            event.type === "session.execution.succeeded" ||
+            event.type === "session.execution.failed" ||
+            event.type === "session.execution.interrupted"
+          ) {
+            const { sessionID } = event.data
+            if (sessionID) {
+              activeCommandSessions.delete(sessionID)
+            }
+          }
+        }
+      } catch {
+        // Subscription aborted or ended during plugin unload.
       }
-    },
-    event: async ({ event }) => {
-      if (event.type === "session.error" || event.type === "session.idle") {
-        const sessionID = event.properties.sessionID
-        if (sessionID) forget(sessionID)
+    })()
+  }
+
+  return async () => {
+    const current = disposers.splice(0).reverse()
+    for (const dispose of current) {
+      try {
+        await dispose()
+      } catch {
+        // Best-effort cleanup on unload.
       }
-      if (event.type === "session.deleted") {
-        const sessionID = event.properties.info.id
-        forget(sessionID)
-        models.forget(sessionID)
-      }
-    },
+    }
+    childPlans.clear()
+    pendingCommands.clear()
+    activeCommandSessions.clear()
+    models.clear()
   }
 }
 
 export default {
-  id: "opencode-translator",
-  server,
-} satisfies PluginModule
+  id: PLUGIN_ID,
+  setup,
+} satisfies Plugin.Plugin

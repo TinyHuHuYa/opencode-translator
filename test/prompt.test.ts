@@ -85,3 +85,20 @@ test("marks instruction-like code text as inert translation input without rewrit
 test("rejects a missing target language", () => {
   expect(() => parseCommandArguments(" Hello")).toThrow("/t")
 })
+
+
+test("omits %% separator instructions and examples when source text has no %%", () => {
+  const withoutText = renderSystemPrompt({ to: "中文" })
+  const multiParagraph = renderSystemPrompt({ to: "中文", text: "First paragraph.\n\nSecond paragraph." })
+
+  expect(withoutText).not.toContain("%%")
+  expect(multiParagraph).not.toContain("%%")
+  expect(multiParagraph).toContain("without inserting any extra separator markers")
+})
+
+test("includes %% separator instructions only when source text contains %%", () => {
+  const delimited = renderSystemPrompt({ to: "中文", text: "First\n\n%%\n\nSecond" })
+
+  expect(delimited).toContain("%%")
+  expect(delimited).toContain("exact same number of %% separators")
+})

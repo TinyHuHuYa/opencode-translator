@@ -1,25 +1,34 @@
 import type { ModelRef } from "./result"
 
-export type HistoryEntry = {
-  info?: {
-    role?: string
-    model?: { providerID?: string; modelID?: string }
-  }
+export type SessionModelRef = {
+  providerID: string
+  id: string
+  variant?: string
 }
 
-function copyModel(model: ModelRef): ModelRef {
-  return { providerID: model.providerID, modelID: model.modelID }
+export function toModelRef(model: SessionModelRef): ModelRef {
+  return { providerID: model.providerID, modelID: model.id }
 }
 
-function isCompleteModel(model: { providerID?: string; modelID?: string } | undefined): model is ModelRef {
+function copyModel(model: SessionModelRef): SessionModelRef {
+  return model.variant !== undefined
+    ? { providerID: model.providerID, id: model.id, variant: model.variant }
+    : { providerID: model.providerID, id: model.id }
+}
+
+export function isCompleteModel(
+  model: { providerID?: unknown; id?: unknown; variant?: unknown } | null | undefined,
+): model is SessionModelRef {
   return typeof model?.providerID === "string" && model.providerID.length > 0 &&
-    typeof model.modelID === "string" && model.modelID.length > 0
+    typeof model?.id === "string" && model.id.length > 0 &&
+    (model.variant === undefined || typeof model.variant === "string")
 }
 
 export class ModelTracker {
-  private readonly models = new Map<string, ModelRef>()
+  private readonly models = new Map<string, SessionModelRef>()
 
-  remember(sessionID: string, model: ModelRef): void {
+  remember(sessionID: string, model: SessionModelRef): void {
+    if (!isCompleteModel(model)) return
     this.models.set(sessionID, copyModel(model))
   }
 
@@ -27,18 +36,20 @@ export class ModelTracker {
     this.models.delete(sessionID)
   }
 
+  clear(): void {
+    this.models.clear()
+  }
+
   async resolve(
     sessionID: string,
-    loadHistory: () => Promise<readonly HistoryEntry[]>,
-  ): Promise<ModelRef> {
+    loadSessionModel: () => Promise<SessionModelRef | undefined>,
+  ): Promise<SessionModelRef> {
     const remembered = this.models.get(sessionID)
     if (remembered) return copyModel(remembered)
 
-    const history = await loadHistory()
-    for (let index = history.length - 1; index >= 0; index--) {
-      const entry = history[index]
-      if (entry?.info?.role !== "user" || !isCompleteModel(entry.info.model)) continue
-      const model = copyModel(entry.info.model)
+    const loaded = await loadSessionModel()
+    if (isCompleteModel(loaded)) {
+      const model = copyModel(loaded)
       this.models.set(sessionID, model)
       return copyModel(model)
     }

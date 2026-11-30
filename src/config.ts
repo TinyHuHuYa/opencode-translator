@@ -1,14 +1,14 @@
-import type { Config } from "@opencode-ai/plugin"
-
-export const INTERNAL_AGENT_ID = "opencode-translator"
+export const PLUGIN_ID = "opencode-translator"
+export const INTERNAL_AGENT_ID = PLUGIN_ID
 
 export type Terms = Record<string, string> | string[]
 
 // ---------------------------------------------------------------------------
-// Local-install defaults.
+// Default options.
 // The auto-discovery plugin directory cannot pass options, so edit these to
 // change behaviour when installing from `.opencode/plugins/`. Plugins loaded
-// through a config tuple (local file or package) can override every value.
+// through an `opencode.json` `"plugins"` object (`{ "package": "...",
+// "options": { ... } }`) can override every value.
 // ---------------------------------------------------------------------------
 
 export const DEFAULT_COMMAND = "t"
@@ -54,7 +54,7 @@ export type NormalizedOptions = {
   terms: Terms
 }
 
-function isTerms(value: unknown): value is Terms {
+export function isTerms(value: unknown): value is Terms {
   if (Array.isArray(value)) return value.every((term) => typeof term === "string")
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false
   return Object.getPrototypeOf(value) === Object.prototype &&
@@ -80,33 +80,4 @@ export function normalizeOptions(raw: Record<string, unknown> = {}): NormalizedO
   if (!isTerms(options.terms)) throw new Error("Invalid terms: expected string[] or a string-to-string object")
   options.terms = Array.isArray(options.terms) ? [...options.terms] : { ...options.terms }
   return options
-}
-
-const AGENT_PROMPT = "You are a translation subagent. Follow the system instruction for each request exactly and return only the requested translation."
-
-export function installPluginConfig(config: Config, options: NormalizedOptions): void {
-  const mutableConfig = config as unknown as {
-    command?: Record<string, unknown>
-    agent?: Record<string, unknown>
-  }
-  if (mutableConfig.command?.[options.command]) {
-    throw new Error(`Command '${options.command}' already exists`)
-  }
-  if (mutableConfig.agent?.[INTERNAL_AGENT_ID]) {
-    throw new Error(`Agent '${INTERNAL_AGENT_ID}' already exists`)
-  }
-  mutableConfig.command ??= {}
-  mutableConfig.agent ??= {}
-  mutableConfig.command[options.command] = {
-    agent: INTERNAL_AGENT_ID,
-    subtask: false,
-    template: "$ARGUMENTS",
-  }
-  mutableConfig.agent[INTERNAL_AGENT_ID] = {
-    mode: "subagent",
-    maxSteps: 1,
-    temperature: options.temperature,
-    permission: { "*": "deny" },
-    prompt: AGENT_PROMPT,
-  }
 }

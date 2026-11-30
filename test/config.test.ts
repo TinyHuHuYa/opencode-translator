@@ -4,7 +4,6 @@ import {
   DEFAULT_STYLE_GUIDE,
   DEFAULT_TEMPERATURE,
   DEFAULT_TERMS,
-  installPluginConfig,
   normalizeOptions,
 } from "../src/config"
 
@@ -32,20 +31,9 @@ describe("normalizeOptions", () => {
   test("rejects temperature outside 0..2", () => {
     expect(() => normalizeOptions({ temperature: 2.1 })).toThrow("temperature")
   })
-})
 
-describe("installPluginConfig", () => {
-  test("denies every translator tool through the active permission API", () => {
-    const config: Record<string, any> = {}
-    installPluginConfig(config, normalizeOptions())
-    expect(config.command.t).toMatchObject({ agent: "opencode-translator", template: "$ARGUMENTS" })
-    expect(config.agent["opencode-translator"].model).toBeUndefined()
-    expect(config.agent["opencode-translator"].permission).toEqual({ "*": "deny" })
-    expect(config.agent["opencode-translator"].tools).toBeUndefined()
-  })
-
-  test("does not overwrite an existing command", () => {
-    const config: Record<string, any> = { command: { t: { template: "existing" } } }
-    expect(() => installPluginConfig(config, normalizeOptions())).toThrow("already exists")
+  test("rejects invalid terms values", () => {
+    expect(() => normalizeOptions({ terms: { ok: 123 } })).toThrow("terms")
+    expect(() => normalizeOptions({ terms: [123] })).toThrow("terms")
   })
 })

@@ -1,53 +1,83 @@
-import { INTERNAL_AGENT_ID } from "./config"
+import type { CommandRequest } from "./command"
 
-export type TransformMessage = {
-  info: { role: string; agent?: string; sessionID: string }
-  parts: { type: string; text?: string }[]
+export const TRANSLATION_METADATA_KEY = "opencodeTranslatorCommand"
+
+export type RequestContentPart = {
+  type: string
+  text?: string
+  [key: string]: unknown
 }
 
-export type ExpectedPrompt = (sessionID: string) => string | undefined
+export type RequestMessage = {
+  id?: string
+  role: string
+  content: string | RequestContentPart[]
+  metadata?: Record<string, unknown>
+}
+
+export type TranslationRequestTarget = {
+  system: { type: "text"; text: string }[]
+  messages: RequestMessage[]
+  tools: Record<string, unknown>
+  options: Record<string, unknown>
+}
+
+export type TranslationPlan = {
+  system: string
+  prompt: string
+  temperature: number
+}
+
+export function isCommandMetadata(value: unknown): value is CommandRequest {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  const keys = Object.keys(record)
+  if (keys.length < 2 || keys.length > 3) return false
+  if (typeof record.to !== "string" || !record.to) return false
+  if (typeof record.text !== "string" || !record.text) return false
+  if (keys.length === 3 && (typeof record.from !== "string" || !record.from)) return false
+  return true
+}
+
+export function readLatestCommandMetadata(messages: readonly RequestMessage[]): CommandRequest | undefined {
+  const latest = messages.at(-1)
+  if (!latest || latest.role !== "user") return undefined
+  const marker = latest.metadata?.[TRANSLATION_METADATA_KEY]
+  if (!isCommandMetadata(marker)) return undefined
+  return marker.from ? { to: marker.to, from: marker.from, text: marker.text } : { to: marker.to, text: marker.text }
+}
+
+export function latestUserHasPrompt(messages: readonly RequestMessage[], prompt: string): boolean {
+  const latest = messages.at(-1)
+  if (!latest || latest.role !== "user") return false
+  if (typeof latest.content === "string") return latest.content === prompt
+  if (!Array.isArray(latest.content)) return false
+  return latest.content.some((part) => part?.type === "text" && part.text === prompt)
+}
 
 /**
- * When the newest message belongs to the translator agent, reduce the model's
- * message list to just the current translation request: drop conversation
- * history and any text other plugins injected into the request (for example
- * Superpowers' `<EXTREMELY_IMPORTANT>` bootstrap block).
+ * Isolate a translation request from conversation history, tools, and any text
+ * injected by other plugins (for example Superpowers' `<EXTREMELY_IMPORTANT>`
+ * bootstrap block).
  *
- * The kept part is chosen by exact allowlist: the text this plugin rendered for
- * the session. Only when that prompt is unknown does it fall back to the last
- * text part. This makes the result independent of whether another
- * `experimental.chat.messages.transform` plugin ran before or after us, as long
- * as we run at all — anything that is not the rendered prompt is discarded.
- *
- * Only the model input is changed; the stored conversation is untouched.
+ * Only the outbound model request is modified; the stored session is untouched.
  */
-export function isolateTranslationSource(
-  messages: TransformMessage[],
-  expectedPrompt: ExpectedPrompt,
+export function applyTranslationIsolation(
+  request: TranslationRequestTarget,
+  plan: TranslationPlan,
 ): void {
-  let latest: TransformMessage | undefined
-  for (let index = messages.length - 1; index >= 0; index--) {
-    if (messages[index].info.role === "user") {
-      latest = messages[index]
-      break
-    }
-  }
-  if (!latest || latest.info.agent !== INTERNAL_AGENT_ID) return
+  request.system.splice(0, request.system.length, { type: "text", text: plan.system })
 
-  const expected = expectedPrompt(latest.info.sessionID)
-  let sourcePart: TransformMessage["parts"][number] | undefined
-  if (expected !== undefined) {
-    sourcePart = latest.parts.find((part) => part.type === "text" && part.text === expected)
+  const latest = request.messages.at(-1)
+  const isolated: RequestMessage = {
+    ...(latest?.role === "user" && latest.id ? { id: latest.id } : {}),
+    role: "user",
+    content: [{ type: "text", text: plan.prompt }],
   }
-  if (!sourcePart) {
-    for (let index = latest.parts.length - 1; index >= 0; index--) {
-      if (latest.parts[index].type === "text") {
-        sourcePart = latest.parts[index]
-        break
-      }
-    }
-  }
-  if (!sourcePart) return
+  request.messages.splice(0, request.messages.length, isolated)
 
-  messages.splice(0, messages.length, { info: latest.info, parts: [sourcePart] })
+  for (const key of Object.keys(request.tools)) {
+    delete request.tools[key]
+  }
+  request.options.temperature = plan.temperature
 }
